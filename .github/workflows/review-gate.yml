@@ -1,0 +1,204 @@
+name: Codex Review Evidence Dispatcher
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+
+jobs:
+  dispatch_review_check:
+    name: Evaluate Commit-Bound Codex Review
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate raw commit-bound Codex review evidence and publish Check Run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const crypto = require('node:crypto');
+            const { owner, repo } = context.repo;
+            const pull_number =
+              context.payload.pull_request?.number || context.payload.issue?.number;
+
+            if (!pull_number) {
+              core.info('No pull request number found in event payload; skipping.');
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
+
+            if (pr.state !== 'open') {
+              core.info(`PR #${pull_number} is '${pr.state}'; skipping check-run update.`);
+              return;
+            }
+
+            const headSha = pr.head.sha;
+            const { data: headCommit } = await github.rest.repos.getCommit({
+              owner,
+              repo,
+              ref: headSha,
+            });
+            const headTreeSha = headCommit.commit.tree.sha;
+
+            const TOKEN_PATTERNS = [
+              /ghp_[A-Za-z0-9_]{36,}/,
+              /gho_[A-Za-z0-9_]{36,}/,
+              /ghs_[A-Za-z0-9_]{36,}/,
+              /github_pat_[A-Za-z0-9_]{82,}/,
+              /sk-proj-[A-Za-z0-9_\-]{20,}/,
+              /sk-ant-[A-Za-z0-9_\-]{20,}/,
+              /AKIA[A-Z0-9]{16}/,
+              /BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY/,
+            ];
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pull_number,
+              per_page: 100,
+            });
+
+            const MARKER = '<!-- OVE-CODEX-REVIEW-EVIDENCE-V1 -->';
+            const evidenceComments = comments.filter(
+              (c) => typeof c.body === 'string' && c.body.includes(MARKER)
+            );
+
+            const publishResult = async (conclusion, title, summaryLines) => {
+              const summaryText = summaryLines.join('\n');
+              await github.rest.checks.create({
+                owner,
+                repo,
+                name: 'Codex Review Evidence Gate',
+                head_sha: headSha,
+                status: 'completed',
+                conclusion,
+                completed_at: new Date().toISOString(),
+                output: {
+                  title,
+                  summary: summaryText,
+                },
+              });
+              core.info(`Published Codex Review Evidence Gate on ${headSha}: ${conclusion} (${title})`);
+            };
+
+            if (evidenceComments.length === 0) {
+              await publishResult('failure', 'MISSING_CODEX_REVIEW', [
+                `No raw Codex review evidence comment (\`${MARKER}\`) has been posted for PR #${pull_number}.`,
+                `- Current PR Head Commit: \`${headSha}\``,
+                `- Current PR Git Tree: \`${headTreeSha}\``,
+              ]);
+              return;
+            }
+
+            const latest = evidenceComments[evidenceComments.length - 1];
+            const body = latest.body;
+
+            for (const pat of TOKEN_PATTERNS) {
+              if (pat.test(body)) {
+                await publishResult('failure', 'SECRET_PATTERN_IN_REVIEW_OUTPUT', [
+                  `Secret pattern detected in review comment #${latest.id}; evidence rejected.`,
+                ]);
+                return;
+              }
+            }
+
+            const metaMatch = body.match(
+              /<!-- OVE-CODEX-META-START -->\s*```json\s*([\s\S]*?)\s*```\s*<!-- OVE-CODEX-META-END -->/
+            );
+            const rawMatch = body.match(
+              /<!-- OVE-CODEX-RAW-START -->\r?\n([\s\S]*?)\r?\n<!-- OVE-CODEX-RAW-END -->/
+            );
+
+            if (!metaMatch || !rawMatch) {
+              await publishResult('failure', 'MALFORMED_REVIEW_EVIDENCE', [
+                `Comment #${latest.id} is missing required metadata JSON or verbatim raw transcript delimiters.`,
+              ]);
+              return;
+            }
+
+            let meta;
+            try {
+              meta = JSON.parse(metaMatch[1]);
+            } catch (err) {
+              await publishResult('failure', 'INVALID_REVIEW_METADATA_JSON', [
+                `Failed to parse review metadata JSON in comment #${latest.id}: ${err.message}`,
+              ]);
+              return;
+            }
+
+            const rawTranscript = rawMatch[1];
+            const computedSha256 = crypto
+              .createHash('sha256')
+              .update(rawTranscript, 'utf8')
+              .digest('hex');
+
+            const errors = [];
+
+            if (meta.schema_version !== 'ove-codex-review/v1') {
+              errors.push(`Unsupported schema_version: \`${meta.schema_version}\``);
+            }
+            if (meta.summarized !== false) {
+              errors.push('OVE Constraint #9 violation: compressed/summarized review output is forbidden (`summarized` must be `false`).');
+            }
+            if (rawTranscript.trim().length < 160) {
+              errors.push(`OVE Constraint #9 violation: raw review transcript too short (${rawTranscript.trim().length} chars).`);
+            }
+            if (computedSha256 !== meta.raw_transcript_sha256) {
+              errors.push(
+                `Raw transcript SHA-256 mismatch: computed \`${computedSha256}\`, declared \`${meta.raw_transcript_sha256}\`.`
+              );
+            }
+            if (meta.candidate_commit_sha !== headSha) {
+              errors.push(
+                `STALE_REVIEW_DETECTED (OVE Constraint #6): latest review binds commit \`${meta.candidate_commit_sha}\`, but current PR head is \`${headSha}\`.`
+              );
+            }
+            if (meta.candidate_tree_sha !== headTreeSha) {
+              errors.push(
+                `TREE_SHA_MISMATCH: review binds tree \`${meta.candidate_tree_sha}\`, but commit \`${headSha}\` has tree \`${headTreeSha}\`.`
+              );
+            }
+            if (meta.verdict !== 'APPROVE') {
+              errors.push(
+                `CODEX_REQUESTED_CHANGES: independent Codex review verdict for \`${meta.candidate_commit_sha}\` is \`${meta.verdict}\` (requires \`APPROVE\`).`
+              );
+            }
+
+            if (errors.length > 0) {
+              const title = meta.candidate_commit_sha !== headSha
+                ? 'STALE_REVIEW_DETECTED'
+                : meta.verdict !== 'APPROVE'
+                  ? 'CODEX_REQUESTED_CHANGES'
+                  : 'REVIEW_EVIDENCE_INVALID';
+              await publishResult('failure', title, [
+                `### ❌ Codex Review Evidence Gate Failed (Comment #${latest.id})`,
+                `- **PR Head Commit**: \`${headSha}\``,
+                `- **Reviewed Commit**: \`${meta.candidate_commit_sha}\``,
+                `- **Codex Verdict**: \`${meta.verdict}\``,
+                '',
+                '#### Reasons',
+                ...errors.map((e) => `- ${e}`),
+              ]);
+              return;
+            }
+
+            await publishResult('success', 'VERIFIED_COMMIT_BOUND_APPROVAL', [
+              `### ✅ Codex Review Evidence Verified (Comment #${latest.id})`,
+              `- **Bound Candidate Commit SHA**: \`${headSha}\``,
+              `- **Bound Candidate Tree SHA**: \`${headTreeSha}\``,
+              `- **Reviewer Agent / Dispatch**: \`${meta.reviewer_agent || 'codex'}\` (\`${meta.orca_dispatch_id || 'cli'}\`)`,
+              `- **Verbatim Transcript SHA-256**: \`${computedSha256}\``,
+              `- **Verdict**: \`${meta.verdict}\``,
+            ]);

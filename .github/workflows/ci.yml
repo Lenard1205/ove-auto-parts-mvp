@@ -1,0 +1,90 @@
+name: CI Pipeline
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  build_scan_test:
+    name: Build, Scan & Property Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout candidate merge commit without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify frozen baseline integrity against target branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF"
+          git diff --exit-code "origin/$BASE_REF" -- \
+            .github \
+            .ove/frozen-manifest.sha256 \
+            .specify/memory/constitution.md \
+            .specify/feature.json \
+            specs/001-auto-parts-quote/spec.md \
+            tests/audit
+          python3 - <<'PY'
+          import hashlib, pathlib, sys
+          manifest = pathlib.Path(".ove/frozen-manifest.sha256").read_text(encoding="utf-8").splitlines()
+          failures = []
+          for line in manifest:
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              expected, rel_path = line.split(None, 1)
+              rel_path = rel_path.lstrip("*")
+              p = pathlib.Path(rel_path)
+              if not p.is_file():
+                  failures.append(f"Missing frozen file: {rel_path}")
+                  continue
+              actual = hashlib.sha256(p.read_bytes()).hexdigest()
+              if actual != expected:
+                  failures.append(f"SHA256 mismatch for {rel_path}: expected {expected}, got {actual}")
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {len(manifest)} frozen baseline files successfully.")
+          PY
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --dev
+
+      - name: Build distribution artifacts
+        run: uv build
+
+      - name: Run Ruff lint and security rules
+        run: uv run --no-sync ruff check src tests
+
+      - name: Run Bandit static security analysis
+        run: |
+          set -euo pipefail
+          TARGETS=("src")
+          if [ -d "tests/unit" ]; then
+            TARGETS+=("tests/unit")
+          fi
+          uv run --no-sync bandit -c pyproject.toml -r "${TARGETS[@]}"
+
+      - name: Execute unit and Hypothesis property tests in credential-scrubbed sandbox
+        run: |
+          set -euo pipefail
+          ISOLATED_HOME="$(mktemp -d)"
+          chmod 700 "$ISOLATED_HOME"
+          trap 'rm -rf "$ISOLATED_HOME"' EXIT
+          env -i \
+            PATH="/usr/bin:/bin" \
+            HOME="$ISOLATED_HOME" \
+            TMPDIR="${RUNNER_TEMP:-/tmp}" \
+            LANG="C.UTF-8" \
+            OVE_ISOLATED_TEST_ENV="1" \
+            "$PWD/.venv/bin/pytest" -v tests

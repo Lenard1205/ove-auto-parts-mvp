@@ -1,0 +1,12 @@
+# NOTE (OVE Security Constraint #2):
+# CODEOWNERS is strictly a Pull Request merge-approval routing rule on protected
+# target branches (`main`). It is NOT file-level write access control on feature
+# branches. Immutable file enforcement on PRs is provided by Trusted Policy Gate
+# (.github/workflows/trusted-policy.yml) and Fine-Grained PAT scoping.
+
+* @Lenard1205
+/.github/ @Lenard1205
+/.ove/ @Lenard1205
+/.specify/ @Lenard1205
+/specs/001-auto-parts-quote/spec.md @Lenard1205
+/tests/audit/ @Lenard1205

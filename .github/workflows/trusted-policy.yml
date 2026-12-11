@@ -1,0 +1,137 @@
+name: Trusted Policy Gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  trusted_policy:
+    name: Trusted Policy Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce immutable baseline paths and author verification policy
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
+
+            if (pr.base.ref !== 'main') {
+              core.info(`Target branch is '${pr.base.ref}', proceeding with standard policy check.`);
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+
+            const protectedMatchers = [
+              { label: 'CI / Governance (.github/**)', test: (p) => p.startsWith('.github/') },
+              { label: 'Frozen Manifest (.ove/**)', test: (p) => p.startsWith('.ove/') },
+              { label: 'Project Constitution', test: (p) => p === '.specify/memory/constitution.md' },
+              { label: 'Feature Pointer', test: (p) => p === '.specify/feature.json' },
+              { label: 'Frozen Feature Specification', test: (p) => p === 'specs/001-auto-parts-quote/spec.md' },
+              { label: 'Frozen Audit & Property Tests (tests/audit/**)', test: (p) => p.startsWith('tests/audit/') },
+            ];
+
+            const pathViolations = [];
+            for (const f of files) {
+              const candidates = [f.filename, f.previous_filename].filter(Boolean);
+              for (const p of candidates) {
+                for (const rule of protectedMatchers) {
+                  if (rule.test(p)) {
+                    pathViolations.push(`- \`${p}\` (${f.status}) violates immutable boundary: **${rule.label}**`);
+                  }
+                }
+              }
+            }
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+
+            const ownerLower = owner.toLowerCase();
+            const privilegedNameRe = /^(admin|administrator|root|security|codex|reviewer|github-actions(\[bot\])?)$/i;
+            const authorAuditRows = [];
+            const authorViolations = [];
+
+            for (const c of commits) {
+              const shaShort = c.sha.slice(0, 12);
+              const gitAuthorName = c.commit?.author?.name || '';
+              const gitAuthorEmail = c.commit?.author?.email || '';
+              const gitCommitterName = c.commit?.committer?.name || '';
+              const ghMappedLogin = c.author?.login || '<unmapped>';
+              const verified = Boolean(c.commit?.verification?.verified);
+              const verifyReason = c.commit?.verification?.reason || 'unsigned';
+
+              authorAuditRows.push(
+                `| \`${shaShort}\` | \`${gitAuthorName} <${gitAuthorEmail}>\` (untrusted metadata) | \`${ghMappedLogin}\` | \`${pr.user.login}\` | \`${verified}\` (\`${verifyReason}\`) |`
+              );
+
+              const claimsOwnerIdentity =
+                gitAuthorName.trim().toLowerCase() === ownerLower ||
+                gitCommitterName.trim().toLowerCase() === ownerLower ||
+                gitAuthorEmail.trim().toLowerCase().startsWith(`${ownerLower}@`) ||
+                gitAuthorEmail.trim().toLowerCase().includes(`+${ownerLower}@users.noreply.github.com`) ||
+                (c.author?.login && c.author.login.toLowerCase() === ownerLower);
+
+              const claimsPrivilegedRole =
+                privilegedNameRe.test(gitAuthorName.trim()) ||
+                privilegedNameRe.test(gitCommitterName.trim());
+
+              if (!verified && (claimsOwnerIdentity || claimsPrivilegedRole)) {
+                authorViolations.push(
+                  `- Commit \`${c.sha}\` claims privileged/owner Git Author \`${gitAuthorName} <${gitAuthorEmail}>\` (mapped: \`${ghMappedLogin}\`) WITHOUT cryptographic signature verification (\`verified=${verified}\`, \`reason=${verifyReason}\`). Git Author metadata is never trusted for authorization (OVE Constraint #1).`
+                );
+              }
+            }
+
+            const summary = [
+              '## OVE 4.1 Slim — Trusted Policy Gate (`main` pull_request_target)',
+              '',
+              `- **Authenticated PR Creator (`pr.user.login`)**: \`${pr.user.login}\``,
+              `- **Evaluated Head Commit SHA**: \`${pr.head.sha}\``,
+              `- **Changed Files Count**: \`${files.length}\``,
+              '',
+              '### Commit Identity & Signature Audit (OVE Security Constraint #1)',
+              '| Commit | Git Author (Untrusted Metadata) | GitHub Mapped Login | Authenticated PR Actor | Signature Verified |',
+              '| :--- | :--- | :--- | :--- | :--- |',
+              ...authorAuditRows,
+              '',
+            ];
+
+            if (pathViolations.length > 0) {
+              summary.push('### ❌ Immutable Path Violations', ...pathViolations, '');
+            }
+            if (authorViolations.length > 0) {
+              summary.push('### ❌ Unverified Privileged Git Author Spoofing Detected', ...authorViolations, '');
+            }
+            if (pathViolations.length === 0 && authorViolations.length === 0) {
+              summary.push('### ✅ Policy Verdict: PASSED');
+            }
+
+            await core.summary.addRaw(summary.join('\n')).write();
+
+            if (pathViolations.length > 0 || authorViolations.length > 0) {
+              core.setFailed(
+                [
+                  ...pathViolations,
+                  ...authorViolations,
+                ].join('\n')
+              );
+            }

@@ -1,0 +1,22 @@
+# Python / uv / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Test & static analysis caches
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Agent local skill prompts & OS metadata (prevent prompt-injection / secret leakage)
+.agents/
+.DS_Store
+.env
+.env.*
