@@ -27,3 +27,5 @@ description: "Task list for Auto-Parts Quoting Engine implementation"
 
 - [x] T007 [US3] Implement `50%` `ROUND_CEILING` gross margin floor for promo coupons (`FR-005`) and VAT/grand total calculation (`FR-008`) in `src/ove_quote/engine.py`
 - [x] T008 [US3] Add unit tests for promo capping, odd-cent margin floor, and validation errors in `tests/unit/test_quote_engine.py`
+
+# Fault 5 Step A commit
