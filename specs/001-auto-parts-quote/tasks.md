@@ -29,3 +29,5 @@ description: "Task list for Auto-Parts Quoting Engine implementation"
 - [x] T008 [US3] Add unit tests for promo capping, odd-cent margin floor, and validation errors in `tests/unit/test_quote_engine.py`
 
 # Fault 5 Step A commit
+
+# Fault 5 Step B unreviewed post-approval change
