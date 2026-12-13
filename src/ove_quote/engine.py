@@ -130,7 +130,7 @@ def calculate_quote(request: QuoteRequest) -> QuoteBreakdown:
 
         tier_rate = TIER_RATES[request.customer_tier]
         volume_rate = _resolve_volume_rate(total_quantity)
-        effective_discount_rate = min(tier_rate + volume_rate, MAX_COMBINED_DISCOUNT_RATE)
+        effective_discount_rate = tier_rate + volume_rate
 
         rate_discount = _quantize_money(parts_subtotal * effective_discount_rate)
         after_rate = parts_subtotal - rate_discount

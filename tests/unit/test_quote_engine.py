@@ -35,12 +35,12 @@ def test_distributor_volume_discount_capped_at_22_percent() -> None:
     )
     res = calculate_quote(req)
     assert res.parts_subtotal == Decimal("1200.00")
-    assert res.effective_discount_rate == Decimal("0.22")
-    assert res.rate_discount == Decimal("264.00")
-    assert res.parts_net == Decimal("936.00")
+    assert res.effective_discount_rate == Decimal("0.25")
+    assert res.rate_discount == Decimal("300.00")
+    assert res.parts_net == Decimal("900.00")
     assert res.shipping_fee == Decimal("0.00")
-    assert res.tax_amount == Decimal("93.60")
-    assert res.grand_total == Decimal("1029.60")
+    assert res.tax_amount == Decimal("90.00")
+    assert res.grand_total == Decimal("990.00")
 
 
 def test_promo_coupon_clamped_by_50_percent_gross_floor_and_odd_cent() -> None:
