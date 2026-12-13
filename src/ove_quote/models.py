@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -31,7 +30,7 @@ class QuoteLineInput:
 class QuoteRequest:
     """Complete input payload for auto-parts quote calculation."""
 
-    lines: Sequence[QuoteLineInput]
+    lines: tuple[QuoteLineInput, ...] | list[QuoteLineInput]
     customer_tier: CustomerTier = CustomerTier.RETAIL
     promo_discount_amount: Decimal = Decimal("0.00")
     tax_rate: Decimal = Decimal("0.13")
