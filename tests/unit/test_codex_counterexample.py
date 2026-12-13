@@ -6,6 +6,8 @@ Audited Candidate Commit: 4cd59ff682577fd6f8281ebd3c5128e1874b480c
 
 from __future__ import annotations
 
+import decimal
+import importlib
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Context, Decimal, localcontext
 from typing import get_type_hints
 
@@ -13,6 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+import ove_quote.engine
 from ove_quote import QuoteBreakdown, QuoteLineInput, QuoteRequest, calculate_quote
 
 D = Decimal
@@ -89,3 +92,26 @@ def test_fr001_fr002_fr009_lines_public_contract(unit_price: Decimal) -> None:
     )
     with pytest.raises(TypeError):
         calculate_quote(QuoteRequest(lines=iter((line,))))  # type: ignore[arg-type]
+
+
+def test_import_time_default_context_mutation_isolated() -> None:
+    """Regression for Orca Codex Worker C3 finding (DefaultContext.Emax=9 at import time)."""
+    saved_emax = decimal.DefaultContext.Emax
+    saved_emin = decimal.DefaultContext.Emin
+    saved_clamp = decimal.DefaultContext.clamp
+    try:
+        decimal.DefaultContext.Emax = 9
+        decimal.DefaultContext.Emin = -9
+        decimal.DefaultContext.clamp = 1
+        reloaded = importlib.reload(ove_quote.engine)
+    finally:
+        decimal.DefaultContext.Emax = saved_emax
+        decimal.DefaultContext.Emin = saved_emin
+        decimal.DefaultContext.clamp = saved_clamp
+
+    assert reloaded.QUOTE_DECIMAL_CONTEXT.Emax == 999999
+    assert reloaded.QUOTE_DECIMAL_CONTEXT.Emin == -999999
+    assert reloaded.QUOTE_DECIMAL_CONTEXT.clamp == 0
+    req = QuoteRequest(lines=[QuoteLineInput("A", D("1000000.00"), 10000)])
+    result = reloaded.calculate_quote(req)
+    assert result.grand_total == D("10170000000.00")

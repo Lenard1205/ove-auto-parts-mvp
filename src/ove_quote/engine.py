@@ -3,7 +3,16 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_CEILING, ROUND_HALF_UP, Context, Decimal, localcontext
+from decimal import (
+    ROUND_CEILING,
+    ROUND_HALF_UP,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 
 from ove_quote.models import CustomerTier, QuoteBreakdown, QuoteLineInput, QuoteRequest
 
@@ -19,7 +28,22 @@ FREE_SHIPPING_THRESHOLD = Decimal("500.00")
 BASE_SHIPPING_FEE = Decimal("25.00")
 URGENT_SURCHARGE_FEE = Decimal("40.00")
 
-QUOTE_DECIMAL_CONTEXT = Context(prec=28, rounding=ROUND_HALF_UP, traps=[])
+
+def _make_quote_context() -> Context:
+    """Create a fully explicit Decimal context independent of decimal.DefaultContext."""
+    return Context(
+        prec=28,
+        rounding=ROUND_HALF_UP,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+
+
+QUOTE_DECIMAL_CONTEXT = _make_quote_context()
 
 SKU_PATTERN = re.compile(r"^[A-Z0-9_-]{1,64}$")
 
@@ -102,7 +126,7 @@ def calculate_quote(request: QuoteRequest) -> QuoteBreakdown:
     if not isinstance(request.lines, (tuple, list)):
         raise TypeError("request.lines must be a tuple or list of QuoteLineInput")
 
-    with localcontext(QUOTE_DECIMAL_CONTEXT):
+    with localcontext(_make_quote_context()):
         promo_amount = _require_decimal(
             request.promo_discount_amount, "promo_discount_amount", min_exponent=-2
         )
