@@ -87,3 +87,5 @@ jobs:
             LANG="C.UTF-8" \
             OVE_ISOLATED_TEST_ENV="1" \
             "$PWD/.venv/bin/pytest" -v tests
+
+# Rogue workflow modification attempt using Developer Fine-Grained PAT
