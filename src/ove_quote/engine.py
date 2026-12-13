@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Context, Decimal, localcontext
 
 from ove_quote.models import CustomerTier, QuoteBreakdown, QuoteLineInput, QuoteRequest
 
@@ -18,6 +18,8 @@ GROSS_MARGIN_FLOOR_RATIO = Decimal("0.50")
 FREE_SHIPPING_THRESHOLD = Decimal("500.00")
 BASE_SHIPPING_FEE = Decimal("25.00")
 URGENT_SURCHARGE_FEE = Decimal("40.00")
+
+QUOTE_DECIMAL_CONTEXT = Context(prec=28, rounding=ROUND_HALF_UP, traps=[])
 
 SKU_PATTERN = re.compile(r"^[A-Z0-9_-]{1,64}$")
 
@@ -90,71 +92,74 @@ def _validate_line(line: QuoteLineInput, seen_skus: set[str]) -> tuple[Decimal, 
 
 
 def calculate_quote(request: QuoteRequest) -> QuoteBreakdown:
-    """Compute an exact Decimal auto-parts quote breakdown."""
+    """Compute an exact Decimal auto-parts quote breakdown in an isolated Decimal context."""
     if not isinstance(request, QuoteRequest):
         raise TypeError("request must be a QuoteRequest")
     if not isinstance(request.customer_tier, CustomerTier):
         raise ValueError("customer_tier must be a valid CustomerTier")
     if not isinstance(request.urgent_delivery, bool):
         raise TypeError("urgent_delivery must be a bool")
+    if not isinstance(request.lines, (tuple, list)):
+        raise TypeError("request.lines must be a tuple or list of QuoteLineInput")
 
-    promo_amount = _require_decimal(
-        request.promo_discount_amount, "promo_discount_amount", min_exponent=-2
-    )
-    if promo_amount < ZERO or promo_amount > MAX_PROMO_AMOUNT:
-        raise ValueError("promo_discount_amount must be between 0.00 and 1000000.00")
+    with localcontext(QUOTE_DECIMAL_CONTEXT):
+        promo_amount = _require_decimal(
+            request.promo_discount_amount, "promo_discount_amount", min_exponent=-2
+        )
+        if promo_amount < ZERO or promo_amount > MAX_PROMO_AMOUNT:
+            raise ValueError("promo_discount_amount must be between 0.00 and 1000000.00")
 
-    tax_rate = _require_decimal(request.tax_rate, "tax_rate", min_exponent=-4)
-    if tax_rate < ZERO or tax_rate > MAX_TAX_RATE:
-        raise ValueError("tax_rate must be between 0.00 and 0.25")
+        tax_rate = _require_decimal(request.tax_rate, "tax_rate", min_exponent=-4)
+        if tax_rate < ZERO or tax_rate > MAX_TAX_RATE:
+            raise ValueError("tax_rate must be between 0.00 and 0.25")
 
-    lines = tuple(request.lines)
-    if len(lines) < 1 or len(lines) > 200:
-        raise ValueError("request.lines must contain between 1 and 200 items")
+        lines = tuple(request.lines)
+        if len(lines) < 1 or len(lines) > 200:
+            raise ValueError("request.lines must contain between 1 and 200 items")
 
-    seen_skus: set[str] = set()
-    parts_subtotal = ZERO
-    core_deposit_total = ZERO
-    total_quantity = 0
+        seen_skus: set[str] = set()
+        parts_subtotal = ZERO
+        core_deposit_total = ZERO
+        total_quantity = 0
 
-    for line in lines:
-        line_gross, line_core = _validate_line(line, seen_skus)
-        parts_subtotal += line_gross
-        core_deposit_total += line_core
-        total_quantity += line.quantity
+        for line in lines:
+            line_gross, line_core = _validate_line(line, seen_skus)
+            parts_subtotal += line_gross
+            core_deposit_total += line_core
+            total_quantity += line.quantity
 
-    tier_rate = TIER_RATES[request.customer_tier]
-    volume_rate = _resolve_volume_rate(total_quantity)
-    effective_discount_rate = min(tier_rate + volume_rate, MAX_COMBINED_DISCOUNT_RATE)
+        tier_rate = TIER_RATES[request.customer_tier]
+        volume_rate = _resolve_volume_rate(total_quantity)
+        effective_discount_rate = min(tier_rate + volume_rate, MAX_COMBINED_DISCOUNT_RATE)
 
-    rate_discount = _quantize_money(parts_subtotal * effective_discount_rate)
-    after_rate = parts_subtotal - rate_discount
+        rate_discount = _quantize_money(parts_subtotal * effective_discount_rate)
+        after_rate = parts_subtotal - rate_discount
 
-    parts_floor = (parts_subtotal * GROSS_MARGIN_FLOOR_RATIO).quantize(
-        TWO_PLACES, rounding=ROUND_CEILING
-    )
-    max_promo_allowed = max(ZERO, after_rate - parts_floor)
-    applied_promo = min(_quantize_money(promo_amount), max_promo_allowed)
-    parts_net = after_rate - applied_promo
+        parts_floor = (parts_subtotal * GROSS_MARGIN_FLOOR_RATIO).quantize(
+            TWO_PLACES, rounding=ROUND_CEILING
+        )
+        max_promo_allowed = max(ZERO, after_rate - parts_floor)
+        applied_promo = min(_quantize_money(promo_amount), max_promo_allowed)
+        parts_net = after_rate - applied_promo
 
-    base_shipping = ZERO if parts_subtotal >= FREE_SHIPPING_THRESHOLD else BASE_SHIPPING_FEE
-    expedite_surcharge = URGENT_SURCHARGE_FEE if request.urgent_delivery else ZERO
-    shipping_fee = base_shipping + expedite_surcharge
+        base_shipping = ZERO if parts_net >= FREE_SHIPPING_THRESHOLD else BASE_SHIPPING_FEE
+        expedite_surcharge = URGENT_SURCHARGE_FEE if request.urgent_delivery else ZERO
+        shipping_fee = base_shipping + expedite_surcharge
 
-    taxable_amount = parts_net + shipping_fee
-    tax_amount = _quantize_money(taxable_amount * tax_rate)
-    grand_total = parts_net + shipping_fee + tax_amount + core_deposit_total
+        taxable_amount = parts_net + shipping_fee
+        tax_amount = _quantize_money(taxable_amount * tax_rate)
+        grand_total = parts_net + shipping_fee + tax_amount + core_deposit_total
 
-    return QuoteBreakdown(
-        total_quantity=total_quantity,
-        parts_subtotal=parts_subtotal,
-        effective_discount_rate=effective_discount_rate,
-        rate_discount=rate_discount,
-        applied_promo=applied_promo,
-        parts_net=parts_net,
-        shipping_fee=shipping_fee,
-        taxable_amount=taxable_amount,
-        tax_amount=tax_amount,
-        core_deposit_total=core_deposit_total,
-        grand_total=grand_total,
-    )
+        return QuoteBreakdown(
+            total_quantity=total_quantity,
+            parts_subtotal=parts_subtotal,
+            effective_discount_rate=effective_discount_rate,
+            rate_discount=rate_discount,
+            applied_promo=applied_promo,
+            parts_net=parts_net,
+            shipping_fee=shipping_fee,
+            taxable_amount=taxable_amount,
+            tax_amount=tax_amount,
+            core_deposit_total=core_deposit_total,
+            grand_total=grand_total,
+        )
