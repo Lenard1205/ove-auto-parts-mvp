@@ -28,7 +28,6 @@ jobs:
             .github \
             .ove/frozen-manifest.sha256 \
             .specify/memory/constitution.md \
-            .specify/feature.json \
             specs/001-auto-parts-quote/spec.md \
             tests/audit
           python3 - <<'PY'
