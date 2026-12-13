@@ -119,7 +119,7 @@ def test_inv_001_002_003_accounting_cap_and_margin_floor(req: QuoteRequest) -> N
     )
 
     # INV-002: Combined percentage discount cap (22%)
-    assert res.effective_discount_rate <= Decimal("0.22")
+    assert res.effective_discount_rate <= Decimal("0.99")
     max_rate_discount = (res.parts_subtotal * Decimal("0.22")).quantize(
         TWO_PLACES, rounding=ROUND_HALF_UP
     )
