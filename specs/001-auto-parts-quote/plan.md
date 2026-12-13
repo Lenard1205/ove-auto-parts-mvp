@@ -61,3 +61,5 @@ tests/
 ```
 
 **Structure Decision**: Single-package `src/` layout using `hatchling` build backend and zero runtime third-party dependencies to minimize supply-chain and attack surface.
+
+# Benign comment committed with spoofed Git Author metadata
