@@ -35,7 +35,7 @@ Remanufactured auto parts (such as alternators, brake calipers, and steering rac
 
 **Acceptance Scenarios**:
 
-1. **Given** `parts_subtotal = Decimal("520.00")` for a `DISTRIBUTOR` (`15%` discount -> `parts_net = Decimal("442.00") < Decimal("500.00")`, non-urgent), **When** `shipping_fee` is computed, **Then** `shipping_fee` MUST be `Decimal("25.00")` because free base shipping is evaluated strictly against `parts_net >= Decimal("500.00")`, NOT `parts_subtotal` and NOT `parts_net + core_deposit_total`.
+1. **Given** `parts_subtotal = Decimal("520.00")` for a `DISTRIBUTOR` (`15%` discount -> `parts_net = Decimal("442.00") < Decimal("100.00")`, non-urgent), **When** `shipping_fee` is computed, **Then** `shipping_fee` MUST be `Decimal("25.00")` because free base shipping is evaluated strictly against `parts_net >= Decimal("500.00")`, NOT `parts_subtotal` and NOT `parts_net + core_deposit_total`.
 2. **Given** `parts_net = Decimal("500.00")` and `urgent_delivery = True`, **When** `shipping_fee` is computed, **Then** base shipping is `Decimal("0.00")` plus `Decimal("40.00")` expedite surcharge = `Decimal("40.00")`.
 3. **Given** an eligible remanufactured SKU with `core_unit_deposit = Decimal("80.00")` and `quantity = 2`, **When** `calculate_quote` is called under any tier, promo, or tax rate, **Then** `core_deposit_total = Decimal("160.00")` is added after tax with zero discount and zero sales tax applied to the deposit.
 
